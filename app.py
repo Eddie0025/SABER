@@ -10,13 +10,26 @@ import os
 import json
 import time
 import argparse
+import logging
+import uuid
+import queue
+import threading
 import mimetypes
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
+
+from saber.tools.fs_indexer import SystemTreeIndexer, ACCESS_MODES
+from saber.tools.os_permissions import (
+    probe_os_access,
+    request_native_folder_access,
+    open_os_privacy_settings,
+)
 
 # Try importing live SABER engine
 LIVE_SABER_AVAILABLE = False
 orchestrator_instance = None
+native_window = None
+model_loading = False
 
 try:
     from saber.specialist import SpecialistEngine
@@ -29,7 +42,98 @@ except Exception:
     LIVE_SABER_AVAILABLE = False
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "saber", "app_settings.json")
 
+# Global Application State
+APP_SETTINGS = {
+    "temperature": 0.7,
+    "model_path": "mlx-community/Qwen3-8B-4bit",
+    "access_mode": "hybrid",          # "autonomous" | "hybrid" | "restricted"
+    "permission_prompted": False,     # Ask once on first load, modifiable in Settings
+    "theme": "dark",                  # "dark" (black) | "light" (white)
+    "scan_roots": [],                 # OS-authorized folders
+    "custom_specialists": []
+}
+
+tree_indexer = SystemTreeIndexer(refresh_interval=20)
+
+
+def load_app_settings():
+    if os.path.exists(SETTINGS_FILE):
+        try:
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            for key in ("temperature", "model_path", "access_mode", "permission_prompted", "theme", "scan_roots"):
+                if key in saved:
+                    APP_SETTINGS[key] = saved[key]
+            if APP_SETTINGS.get("access_mode") not in ACCESS_MODES:
+                APP_SETTINGS["access_mode"] = "hybrid"
+            if APP_SETTINGS.get("scan_roots"):
+                tree_indexer.set_roots(APP_SETTINGS["scan_roots"])
+        except Exception as e:
+            print(f"Failed to load app settings: {e}")
+
+
+def save_app_settings():
+    try:
+        os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
+        payload = {
+            "temperature": APP_SETTINGS["temperature"],
+            "model_path": APP_SETTINGS["model_path"],
+            "access_mode": APP_SETTINGS["access_mode"],
+            "permission_prompted": APP_SETTINGS["permission_prompted"],
+            "theme": APP_SETTINGS["theme"],
+            "scan_roots": APP_SETTINGS.get("scan_roots", []),
+        }
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+    except Exception as e:
+        print(f"Failed to save app settings: {e}")
+
+
+def apply_access_mode(mode: str):
+    if mode not in ACCESS_MODES:
+        raise ValueError(f"Invalid access mode: {mode}")
+    APP_SETTINGS["access_mode"] = mode
+    if LIVE_SABER_AVAILABLE and orchestrator_instance is not None:
+        orchestrator_instance.engine.set_access_mode(mode)
+    if mode in ("autonomous", "hybrid") and APP_SETTINGS.get("permission_prompted"):
+        tree_indexer.start()
+    else:
+        tree_indexer.stop()
+
+
+def load_custom_specialists():
+    spec_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "saber", "custom_specialists.json")
+    if os.path.exists(spec_file):
+        try:
+            with open(spec_file, "r") as f:
+                APP_SETTINGS["custom_specialists"] = json.load(f)
+                
+            # Inject into config if available
+            import saber.config as cfg
+            for spec in APP_SETTINGS["custom_specialists"]:
+                if spec["name"] not in cfg.SPECIALIST_DOMAINS:
+                    cfg.SPECIALIST_DOMAINS.append(spec["name"])
+                    cfg.ALL_DOMAINS.append(spec["name"])
+                    cfg.BASE_DOMAIN_SYSTEM_PROMPTS[spec["name"]] = spec["prompt"]
+                    cfg.DOMAIN_SYSTEM_PROMPTS[spec["name"]] = spec["prompt"] + cfg.TOOL_INSTRUCTIONS
+        except Exception as e:
+            print(f"Failed to load custom specialists: {e}")
+
+def save_custom_specialists():
+    spec_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "saber", "custom_specialists.json")
+    try:
+        with open(spec_file, "w") as f:
+            json.dump(APP_SETTINGS["custom_specialists"], f, indent=4)
+    except Exception as e:
+        print(f"Failed to save custom specialists: {e}")
+
+# Call load at startup
+load_app_settings()
+load_custom_specialists()
+if APP_SETTINGS.get("permission_prompted") and APP_SETTINGS.get("access_mode") in ("autonomous", "hybrid"):
+    tree_indexer.start()
 
 def simulate_saber_response(query: str, sentinel_mode: str = "1_sentinel"):
     """
@@ -179,7 +283,79 @@ class SaberWebHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=WEB_DIR, **kwargs)
 
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/status":
+            is_live = LIVE_SABER_AVAILABLE and orchestrator_instance is not None
+            backend = getattr(orchestrator_instance.engine, "backend", None) if is_live else None
+            status_data = {
+                "mode": "live" if is_live else "simulation",
+                "loading": model_loading,
+                "live_available": LIVE_SABER_AVAILABLE,
+                "model_path": APP_SETTINGS["model_path"],
+                "backend": backend,
+                "temperature": APP_SETTINGS["temperature"],
+            }
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps(status_data).encode("utf-8"))
+        elif parsed.path == "/api/fs/tree":
+            tree_data = tree_indexer.get_tree()
+            tree_data["access_mode"] = APP_SETTINGS["access_mode"]
+            tree_data["permission_prompted"] = APP_SETTINGS["permission_prompted"]
+            tree_data["os_status"] = probe_os_access(APP_SETTINGS.get("scan_roots") or None)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps(tree_data).encode("utf-8"))
+        elif parsed.path == "/api/fs/os_status":
+            os_status = probe_os_access(APP_SETTINGS.get("scan_roots") or None)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps(os_status).encode("utf-8"))
+        elif parsed.path == "/api/fs/read":
+            qs = parse_qs(parsed.query)
+            filepath = qs.get("path", [""])[0]
+            if APP_SETTINGS["access_mode"] == "restricted":
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": "File access is disabled in No Access mode."}).encode("utf-8"))
+                return
+            from saber.tools.workspace import read_file
+            content = read_file(filepath)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps({"path": filepath, "content": content[:20000]}).encode("utf-8"))
+        elif parsed.path == "/api/settings":
+            # Fetch active specialists from config if available
+            active_specialists = []
+            try:
+                import saber.config as cfg
+                active_specialists = cfg.SPECIALIST_DOMAINS
+            except Exception:
+                pass
+                
+            response_data = APP_SETTINGS.copy()
+            response_data["active_specialists"] = active_specialists
+            
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps(response_data).encode("utf-8"))
+        else:
+            super().do_GET()
+
     def do_POST(self):
+        global orchestrator_instance
         parsed = urlparse(self.path)
         if parsed.path == "/api/chat":
             content_length = int(self.headers.get("Content-Length", 0))
@@ -189,22 +365,301 @@ class SaberWebHandler(SimpleHTTPRequestHandler):
                 data = json.loads(body)
                 query = data.get("query", "")
                 sentinel_mode = data.get("sentinel_mode", "1_sentinel")
+                history = data.get("history", [])
                 
                 # Check if live orchestrator exists
                 if LIVE_SABER_AVAILABLE and orchestrator_instance is not None:
-                    context = SessionContext()
-                    thinking, clean_res = orchestrator_instance.process_with_thinking(query, context, sentinel_mode)
-                    res_data = {"thinking": thinking, "response": clean_res}
+                    orchestrator_instance.engine.abort_flag = False
+                    # Setup SSE headers
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "close")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.close_connection = True
+                    
+                    q = queue.Queue()
+                    
+                    def stream_callback(token: str):
+                        q.put(token)
+                        
+                    def worker():
+                        context = SessionContext()
+                        for msg in history:
+                            role = msg.get("role")
+                            content = msg.get("content", "")
+                            if role in ("user", "assistant") and content:
+                                context.add_message(role, content)
+                        try:
+                            thinking, clean_response = orchestrator_instance.process_with_thinking(
+                                query, context, sentinel_mode, temperature=APP_SETTINGS["temperature"], stream_callback=stream_callback
+                            )
+                            q.put({
+                                "__meta__": {
+                                    "domain": context.get_metadata("last_domain") or "general",
+                                    "thinking": thinking,
+                                    "response": clean_response,
+                                }
+                            })
+                        except Exception as e:
+                            q.put({"__error__": str(e)})
+                        finally:
+                            q.put(None) # EOF marker
+                            
+                    threading.Thread(target=worker, daemon=True).start()
+                    
+                    while True:
+                        token = q.get()
+                        if token is None:
+                            try:
+                                self.wfile.write(b'data: {"done": true}\n\n')
+                                self.wfile.flush()
+                            except BrokenPipeError:
+                                pass
+                            break
+                        try:
+                            if isinstance(token, dict) and "__error__" in token:
+                                msg = json.dumps({"error": token["__error__"]})
+                            elif isinstance(token, dict) and "__meta__" in token:
+                                msg = json.dumps({"meta": token["__meta__"]})
+                            else:
+                                msg = json.dumps({"token": token})
+                            self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
+                            self.wfile.flush()
+                        except BrokenPipeError:
+                            # Client disconnected, abort generation and wake up any stuck threads
+                            orchestrator_instance.engine.abort_flag = True
+                            orchestrator_instance.engine.tool_action_result = "deny"
+                            orchestrator_instance.engine.tool_event.set()
+                            break
+                        
                 else:
-                    # High-fidelity simulation mode
+                    # Fallback to simulation mode (not streamed)
                     res_data = simulate_saber_response(query, sentinel_mode)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(res_data).encode("utf-8"))
                 
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+                
+        elif parsed.path == "/api/load_model":
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
+            try:
+                data = json.loads(body) if body.strip() else {}
+                if not LIVE_SABER_AVAILABLE:
+                    raise RuntimeError("Live SABER dependencies (PyTorch / Transformers) are not available.")
+
+                model_path = data.get("model_path") or APP_SETTINGS["model_path"]
+                if model_loading and model_path == APP_SETTINGS["model_path"]:
+                    self.send_response(202)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"status": "loading", "model_path": model_path}).encode("utf-8"))
+                    return
+                APP_SETTINGS["model_path"] = model_path
+                import saber.config as cfg
+                cfg.MLX_MODEL_ID = model_path
+
+                if orchestrator_instance is not None:
+                    orchestrator_instance.engine.shutdown()
+                    orchestrator_instance.engine.load_base_model(model_id=model_path)
+                else:
+                    engine = SpecialistEngine()
+                    engine.load_base_model(model_id=model_path)
+                    orchestrator_instance = Orchestrator(engine)
+                orchestrator_instance.engine.set_access_mode(APP_SETTINGS["access_mode"])
+
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
-                self.wfile.write(json.dumps(res_data).encode("utf-8"))
+                self.wfile.write(json.dumps({
+                    "status": "success",
+                    "mode": "live",
+                    "model_path": model_path,
+                    "backend": orchestrator_instance.engine.backend,
+                }).encode("utf-8"))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+        elif parsed.path == "/api/tool_action":
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(content_length).decode("utf-8")
+            try:
+                data = json.loads(body)
+                action = data.get("action") # "allow" or "deny"
                 
+                if LIVE_SABER_AVAILABLE and orchestrator_instance is not None:
+                    orchestrator_instance.engine.tool_action_result = action
+                    orchestrator_instance.engine.tool_event.set()
+                    
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"status": "success"}).encode("utf-8"))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+        elif parsed.path == "/api/fs/permission":
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
+            try:
+                data = json.loads(body) if body.strip() else {}
+                mode = data.get("access_mode", "hybrid")
+                granted_roots = []
+                if data.get("request_os_dialog") and mode in ("autonomous", "hybrid"):
+                    granted_roots = request_native_folder_access(native_window)
+                    if granted_roots:
+                        APP_SETTINGS["scan_roots"] = granted_roots
+                        tree_indexer.set_roots(granted_roots)
+
+                APP_SETTINGS["permission_prompted"] = True
+                apply_access_mode(mode)
+                save_app_settings()
+
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "status": "success",
+                    "access_mode": APP_SETTINGS["access_mode"],
+                    "permission_prompted": APP_SETTINGS["permission_prompted"],
+                    "granted_roots": granted_roots,
+                    "os_status": probe_os_access(APP_SETTINGS.get("scan_roots") or None),
+                    "tree": tree_indexer.get_tree(),
+                }).encode("utf-8"))
+            except Exception as e:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+        elif parsed.path == "/api/fs/request_os_permission":
+            try:
+                granted_roots = request_native_folder_access(native_window)
+                if granted_roots:
+                    APP_SETTINGS["scan_roots"] = granted_roots
+                    tree_indexer.set_roots(granted_roots)
+                    if APP_SETTINGS["access_mode"] == "restricted":
+                        APP_SETTINGS["access_mode"] = "hybrid"
+                    APP_SETTINGS["permission_prompted"] = True
+                    apply_access_mode(APP_SETTINGS["access_mode"])
+                    save_app_settings()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "status": "success" if granted_roots else "cancelled",
+                    "granted_roots": granted_roots,
+                    "os_status": probe_os_access(APP_SETTINGS.get("scan_roots") or None),
+                    "tree": tree_indexer.get_tree(),
+                }).encode("utf-8"))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+        elif parsed.path == "/api/fs/open_os_settings":
+            res = open_os_privacy_settings()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps(res).encode("utf-8"))
+        elif parsed.path == "/api/fs/refresh":
+            if APP_SETTINGS["access_mode"] == "restricted":
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": "File scanning is disabled in No Access mode."}).encode("utf-8"))
+                return
+            snapshot = tree_indexer.scan_once()
+            snapshot["is_scanning"] = False
+            snapshot["enabled"] = tree_indexer.enabled
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps(snapshot).encode("utf-8"))
+        elif parsed.path == "/api/settings":
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(content_length).decode("utf-8")
+            try:
+                data = json.loads(body)
+                
+                # Apply new settings
+                if "temperature" in data:
+                    temp_val = float(data["temperature"])
+                    APP_SETTINGS["temperature"] = max(0.0, min(1.0, temp_val))
+
+                if "access_mode" in data and data["access_mode"] in ACCESS_MODES:
+                    APP_SETTINGS["permission_prompted"] = True
+                    apply_access_mode(data["access_mode"])
+
+                if "theme" in data and data["theme"] in ("dark", "light"):
+                    APP_SETTINGS["theme"] = data["theme"]
+
+                save_app_settings()
+                
+                if "model_path" in data and data["model_path"] != APP_SETTINGS["model_path"]:
+                    APP_SETTINGS["model_path"] = data["model_path"]
+                    
+                    # Trigger model reload if we're in live mode
+                    if LIVE_SABER_AVAILABLE and orchestrator_instance is not None:
+                        import saber.config as cfg
+                        cfg.MLX_MODEL_ID = APP_SETTINGS["model_path"]
+                        orchestrator_instance.engine.shutdown()
+                        orchestrator_instance.engine.load_base_model(model_id=APP_SETTINGS["model_path"])
+                
+                if "new_specialist" in data:
+                    spec = data["new_specialist"]
+                    if spec.get("name") and spec.get("prompt"):
+                        # Only add if it doesn't already exist
+                        if not any(s["name"] == spec["name"] for s in APP_SETTINGS["custom_specialists"]):
+                            APP_SETTINGS["custom_specialists"].append(spec)
+                            save_custom_specialists()
+                            # Inject into live orchestrator config
+                            if LIVE_SABER_AVAILABLE:
+                                import saber.config as cfg
+                                if spec["name"] not in cfg.SPECIALIST_DOMAINS:
+                                    cfg.SPECIALIST_DOMAINS.append(spec["name"])
+                                    cfg.ALL_DOMAINS.append(spec["name"])
+                                    cfg.BASE_DOMAIN_SYSTEM_PROMPTS[spec["name"]] = spec["prompt"]
+                                    cfg.DOMAIN_SYSTEM_PROMPTS[spec["name"]] = spec["prompt"] + cfg.TOOL_INSTRUCTIONS
+                
+                
+                # Fetch active specialists for response
+                active_specialists = []
+                try:
+                    import saber.config as cfg
+                    active_specialists = cfg.SPECIALIST_DOMAINS
+                except Exception:
+                    pass
+                
+                response_data = APP_SETTINGS.copy()
+                response_data["active_specialists"] = active_specialists
+
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"status": "success", "settings": response_data}).encode("utf-8"))
             except Exception as e:
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json")
@@ -221,12 +676,50 @@ class SaberWebHandler(SimpleHTTPRequestHandler):
         self.end_headers()
 
 
+def init_live_engine(model_id: str = None):
+    global orchestrator_instance, model_loading
+    if not LIVE_SABER_AVAILABLE:
+        return False
+    model_loading = True
+    try:
+        engine = SpecialistEngine()
+        engine.load_base_model(model_id=model_id or APP_SETTINGS["model_path"])
+        engine.set_access_mode(APP_SETTINGS["access_mode"])
+        orchestrator_instance = Orchestrator(engine)
+        return True
+    except Exception as e:
+        print(f"⚠️ Failed to load live models ({e}). Falling back to simulation mode.")
+        return False
+    finally:
+        model_loading = False
+
+
+def start_embedded_server(host: str = "127.0.0.1", port: int = 0, live: bool = True):
+    """Load the live engine (if enabled), start the HTTP server, and return (server, port)."""
+    if live:
+        init_live_engine()
+    server = ThreadingHTTPServer((host, port), SaberWebHandler)
+    actual_port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, actual_port
+
+
+def shutdown_server(server):
+    tree_indexer.stop()
+    if orchestrator_instance is not None:
+        orchestrator_instance.engine.shutdown()
+    if server is not None:
+        server.shutdown()
+        server.server_close()
+
+
 def main():
     global orchestrator_instance
     parser = argparse.ArgumentParser(description="Launch SABER Web UI")
     parser.add_argument("--port", type=int, default=7860, help="Port to bind server (default: 7860)")
-    parser.add_argument("--host", type=str, default="0.0.0.0", help="Host address (default: 0.0.0.0)")
-    parser.add_argument("--live", action="store_true", help="Load real base model & DoRA specialist adapters onto GPU")
+    parser.add_argument("--host", type=str, default="127.0.0.1", help="Host address (default: 127.0.0.1)")
+    parser.add_argument("--live", action="store_true", help="Load real base model & specialist prompt/adapters onto GPU")
     args = parser.parse_args()
 
     if args.live:
@@ -236,27 +729,20 @@ def main():
             print("=" * 60)
             print("🧠 Initializing LIVE SABER Engine on GPU...")
             print("=" * 60)
-            try:
-                engine = SpecialistEngine()
-                engine.load_base_model()
-                orchestrator_instance = Orchestrator(engine)
+            if init_live_engine():
                 print("✅ Live SABER Orchestrator & Specialists loaded successfully!")
-            except Exception as e:
-                print(f"⚠️ Failed to load live models ({e}). Falling back to simulation mode.")
 
     server = ThreadingHTTPServer((args.host, args.port), SaberWebHandler)
     print("=" * 60)
     mode_str = "LIVE GPU MODEL" if orchestrator_instance is not None else "SIMULATION MODE"
-    print(f"🚀 SABER Web UI is running ({mode_str}) at: http://localhost:{args.port}")
+    print(f"🚀 SABER Web UI is running ({mode_str}) at: http://{args.host}:{args.port}")
     print("=" * 60)
     
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down server...")
-        if orchestrator_instance is not None:
-            orchestrator_instance.engine.shutdown()
-        server.server_close()
+        shutdown_server(server)
 
 
 if __name__ == "__main__":

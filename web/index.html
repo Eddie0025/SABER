@@ -1,34 +1,41 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SABER</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;1,400&display=swap" rel="stylesheet">
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;1,400&display=swap"
+    rel="stylesheet">
   <link rel="stylesheet" href="/css/style.css">
   <!-- Highlight.js for code syntax highlighting -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <!-- KaTeX for clean LaTeX math rendering -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 </head>
+
 <body class="dark-theme">
   <div class="app-container">
-    
+
     <!-- Sidebar -->
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-header">
         <button class="new-chat-btn" id="newChatBtn" title="New chat (Ctrl+K)">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M12 5v14M5 12h14"/>
+            <path d="M12 5v14M5 12h14" />
           </svg>
           <span>New chat</span>
           <kbd class="shortcut-badge">⌘K</kbd>
         </button>
         <button class="icon-btn toggle-sidebar-btn" id="toggleSidebarBtn" title="Collapse sidebar">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
-            <line x1="9" y1="3" x2="9" y2="21"/>
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+            <line x1="9" y1="3" x2="9" y2="21" />
           </svg>
         </button>
       </div>
@@ -45,11 +52,11 @@
 
       <!-- User footer in sidebar -->
       <div class="sidebar-footer">
-        <div class="user-profile">
+        <div class="user-profile" id="openSettingsBtn" style="cursor: pointer;" title="Open Settings">
           <div class="user-avatar">S</div>
           <div class="user-info">
             <div class="user-name">SABER AI</div>
-            <div class="user-status">Online</div>
+            <div class="user-status">Settings</div>
           </div>
         </div>
       </div>
@@ -62,16 +69,27 @@
         <div class="top-nav-left">
           <button class="icon-btn mobile-menu-btn" id="mobileMenuBtn">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="3" y1="12" x2="21" y2="12"/>
-              <line x1="3" y1="6" x2="21" y2="6"/>
-              <line x1="3" y1="18" x2="21" y2="18"/>
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="18" x2="21" y2="18" />
             </svg>
           </button>
           <div class="model-badge">
             <span class="model-title">SABER</span>
           </div>
         </div>
-        <div class="top-nav-right"></div>
+        <div class="top-nav-right">
+          <button class="nav-pill-btn" id="themeToggleBtn" title="Switch Black / White theme">
+            <span id="themeToggleLabel">Black</span>
+          </button>
+          <button class="nav-pill-btn" id="toggleTreeBtn" title="Toggle System File Tree">
+            <span>Files</span>
+          </button>
+          <div class="engine-status-pill nav-pill-btn" id="engineStatusPill" title="Engine status — click to configure">
+            <span class="status-dot" id="statusDot"></span>
+            <span class="status-label" id="statusLabel">Checking...</span>
+          </div>
+        </div>
       </header>
 
       <!-- Messages Scroll Area -->
@@ -82,9 +100,9 @@
             <div class="logo-glow"></div>
             <div class="logo-inner">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
-                <polygon points="12 2 2 7 12 12 22 7 12 2"/>
-                <polyline points="2 17 12 22 22 17"/>
-                <polyline points="2 12 12 17 22 12"/>
+                <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                <polyline points="2 17 12 22 22 17" />
+                <polyline points="2 12 12 17 22 12" />
               </svg>
             </div>
           </div>
@@ -92,19 +110,23 @@
           <p class="hero-subtitle">How can SABER help you today?</p>
 
           <div class="prompt-grid">
-            <button class="prompt-card" data-prompt="Analyze how a double-free vulnerability can lead to arbitrary code execution in glibc.">
+            <button class="prompt-card"
+              data-prompt="Analyze how a double-free vulnerability can lead to arbitrary code execution in glibc.">
               <div class="prompt-card-icon">🛡️</div>
               <div class="prompt-card-text">Analyze double-free vulnerability mechanics in glibc</div>
             </button>
-            <button class="prompt-card" data-prompt="Explain the difference between Liddle syndrome and Apparent Mineralocorticoid Excess in renal pathology.">
+            <button class="prompt-card"
+              data-prompt="Explain the difference between Liddle syndrome and Apparent Mineralocorticoid Excess in renal pathology.">
               <div class="prompt-card-icon">🩺</div>
               <div class="prompt-card-text">Compare Liddle syndrome vs. AME in renal pathology</div>
             </button>
-            <button class="prompt-card" data-prompt="Architect a globally distributed, real-time presence system for 100M concurrent users.">
+            <button class="prompt-card"
+              data-prompt="Architect a globally distributed, real-time presence system for 100M concurrent users.">
               <div class="prompt-card-icon">⚡</div>
               <div class="prompt-card-text">Design a 100M-user real-time presence architecture</div>
             </button>
-            <button class="prompt-card" data-prompt="Derive the Black-Scholes PDE using Itô's Lemma and explain delta-hedging.">
+            <button class="prompt-card"
+              data-prompt="Derive the Black-Scholes PDE using Itô's Lemma and explain delta-hedging.">
               <div class="prompt-card-icon">📊</div>
               <div class="prompt-card-text">Derive the Black-Scholes PDE using Itô's Lemma</div>
             </button>
@@ -119,25 +141,28 @@
       <footer class="input-area">
         <div class="input-card-wrapper">
           <div class="input-card" id="inputCard">
-            <textarea 
-              id="messageInput" 
-              placeholder="Message SABER..." 
-              rows="1"
-              autofocus
-            ></textarea>
-            
+            <div class="attachments-bar" id="attachmentsBar" style="display: none;"></div>
+            <textarea id="messageInput" placeholder="Message SABER... (Shift+Enter for newline, drop files to attach)" rows="1" autofocus></textarea>
+
             <div class="input-actions-bar">
               <div class="input-actions-left">
+                <input type="file" id="fileInput" multiple hidden accept=".py,.js,.ts,.tsx,.jsx,.json,.md,.txt,.csv,.sql,.sh,.yaml,.yml,.html,.css">
+                <button type="button" class="attach-btn" id="attachFileBtn" title="Attach file context">
+                  <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                  </svg>
+                </button>
                 <!-- Click-to-Open Sentinel Mode Dropdown -->
                 <div class="mode-dropdown-container" id="modeDropdownContainer">
                   <button type="button" class="mode-trigger-btn" id="modeTriggerBtn" title="Change reasoning mode">
                     <span class="mode-trigger-icon" id="modeTriggerIcon">
                       <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
                       </svg>
                     </span>
                     <span class="mode-trigger-label" id="modeTriggerLabel">Reason</span>
-                    <svg class="dropdown-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <svg class="dropdown-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      stroke-width="2">
                       <polyline points="6 9 12 15 18 9"></polyline>
                     </svg>
                   </button>
@@ -157,7 +182,7 @@
                     <div class="dropdown-option active" data-mode="1_sentinel">
                       <div class="dropdown-option-icon standard-icon">
                         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
                         </svg>
                       </div>
                       <div class="dropdown-option-title">Reason</div>
@@ -167,9 +192,9 @@
                     <div class="dropdown-option" data-mode="2_sentinel">
                       <div class="dropdown-option-icon deep-icon">
                         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                          <circle cx="12" cy="12" r="10"/>
-                          <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/>
-                          <line x1="12" y1="17" x2="12.01" y2="17"/>
+                          <circle cx="12" cy="12" r="10" />
+                          <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+                          <line x1="12" y1="17" x2="12.01" y2="17" />
                         </svg>
                       </div>
                       <div class="dropdown-option-title">Deep Thinking</div>
@@ -181,13 +206,13 @@
               <div class="input-actions-right">
                 <button class="send-btn" id="sendBtn" disabled title="Send message">
                   <svg viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
+                    <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
                   </svg>
                 </button>
               </div>
             </div>
           </div>
-          
+
           <!-- Bottom disclaimer -->
           <div class="input-disclaimer">
             SABER can make mistakes. Accuracy is not 100% — verify important information.
@@ -196,9 +221,156 @@
       </footer>
     </main>
 
+    <!-- Right-Side Live System File Tree Panel -->
+    <aside class="tree-panel" id="treePanel">
+      <div class="tree-panel-header">
+        <span class="tree-panel-title">System File Tree</span>
+        <div style="display: flex; gap: 4px;">
+          <button class="icon-btn" id="refreshTreeBtn" title="Refresh tree now">
+            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+            </svg>
+          </button>
+          <button class="icon-btn" id="closeTreeBtn" title="Close panel">
+            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="tree-panel-meta" id="treePanelMeta">
+        <span>Not scanned</span>
+        <span id="treeAccessBadge">hybrid</span>
+      </div>
+      <div class="tree-panel-body" id="treePanelBody">
+        <p class="setting-help" style="padding: 8px;">Grant file access to browse the live system tree.</p>
+      </div>
+    </aside>
+
   </div>
+
+  <!-- Settings Modal -->
+  <dialog class="settings-modal" id="settingsModal">
+    <div class="settings-header">
+      <h2>SABER Settings</h2>
+      <button class="icon-btn close-settings-btn" id="closeSettingsBtn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+
+    <div class="settings-body">
+      <!-- Temperature Settings -->
+      <div class="settings-section">
+        <h3>Model Configuration</h3>
+        <div class="setting-group">
+          <label for="tempSlider">Temperature</label>
+          <input type="number" id="tempSlider" min="0" max="1" step="0.1" value="0.7" class="text-input"
+            style="width: 100px;">
+          <p class="setting-help">Must be a value between 0.0 and 1.0.</p>
+        </div>
+
+        <div class="setting-group">
+          <label for="modelPathInput">Base Model Path</label>
+          <input type="text" id="modelPathInput" class="text-input" placeholder="e.g. mlx-community/Qwen3-8B-4bit">
+          <p class="setting-help">Restarting the engine may take up to 10 seconds.</p>
+        </div>
+      </div>
+
+      <!-- System Access Mode -->
+      <div class="settings-section">
+        <h3>System Access &amp; File Tree</h3>
+        <div class="access-mode-grid" id="settingsAccessModes">
+          <button type="button" class="access-mode-card" data-access="autonomous">
+            <div class="access-mode-title">All Access (Autonomous)</div>
+            <div class="access-mode-desc">Scan system tree, read, write, update files, and run commands autonomously.</div>
+          </button>
+          <button type="button" class="access-mode-card" data-access="hybrid">
+            <div class="access-mode-title">Hybrid (Recommended)</div>
+            <div class="access-mode-desc">Scan system tree &amp; read files freely; ask permission before any modification.</div>
+          </button>
+          <button type="button" class="access-mode-card" data-access="restricted">
+            <div class="access-mode-title">No Access</div>
+            <div class="access-mode-desc">Block all file reads, writes, updates, commands, and system scanning.</div>
+          </button>
+        </div>
+        <div class="setting-group" style="margin-top: 12px;">
+          <div id="osAccessStatusText" class="setting-help" style="margin-bottom: 8px;">Checking OS folder permissions...</div>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button type="button" class="secondary-btn" id="grantOsFoldersBtn">Authorize Folders via OS</button>
+            <button type="button" class="secondary-btn" id="openOsPrivacyBtn">Open OS Privacy Settings</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Custom Specialist Settings -->
+      <div class="settings-section">
+        <h3>Custom Specialists</h3>
+        <div class="setting-group">
+          <label for="specNameInput">Add New Specialist Domain Name</label>
+          <input type="text" id="specNameInput" class="text-input" placeholder="e.g. crypto_analyst">
+        </div>
+        <div class="setting-group">
+          <label for="specPromptInput">System Prompt</label>
+          <textarea id="specPromptInput" class="text-input" rows="4"
+            placeholder="You are an elite crypto analyst..."></textarea>
+          <p class="setting-help">Tool instructions (BASH, READ, WRITE) will be appended automatically.</p>
+        </div>
+
+        <div class="setting-group" style="margin-top: 24px;">
+          <label>Currently Active Specialists</label>
+          <div id="activeSpecialistsList" class="specialists-list">
+            <span class="setting-help">Loading...</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-footer">
+      <div id="settingsStatus" class="settings-status"></div>
+      <div style="display: flex; gap: 10px; align-items: center;">
+        <button class="secondary-btn" id="loadModelSettingsBtn" type="button">Load / Reload Model</button>
+        <button class="primary-btn" id="saveSettingsBtn">Save Changes</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- First-Run System Permission Modal -->
+  <dialog class="settings-modal" id="permissionModal">
+    <div class="settings-header">
+      <h2>System Access Permission</h2>
+    </div>
+    <div class="settings-body">
+      <p style="font-size: 13.5px; color: var(--text-secondary);">
+        SABER can index your system's file &amp; folder tree (refreshing automatically in the background) and interact with local files. Choose your access mode — you can change this anytime in Settings.
+      </p>
+      <div class="access-mode-grid" id="firstRunAccessModes">
+        <button type="button" class="access-mode-card" data-access="autonomous">
+          <div class="access-mode-title">All Access (Autonomous)</div>
+          <div class="access-mode-desc">Work autonomously: scan tree, read, write, update files, and run commands.</div>
+        </button>
+        <button type="button" class="access-mode-card active" data-access="hybrid">
+          <div class="access-mode-title">Hybrid (Read Free, Confirm Edits)</div>
+          <div class="access-mode-desc">Scan tree and read anything freely; ask permission before any modifications.</div>
+        </button>
+        <button type="button" class="access-mode-card" data-access="restricted">
+          <div class="access-mode-title">No Access</div>
+          <div class="access-mode-desc">Do not scan or access local files or run system commands.</div>
+        </button>
+      </div>
+    </div>
+    <div class="settings-footer">
+      <span class="settings-status">Asked once on first launch</span>
+      <button class="primary-btn" id="confirmPermissionBtn" type="button">Continue</button>
+    </div>
+  </dialog>
 
   <script src="/js/markdown.js"></script>
   <script src="/js/app.js"></script>
 </body>
+
 </html>

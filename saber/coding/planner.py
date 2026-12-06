@@ -162,12 +162,10 @@ class CodingPlanner:
         domain = LANGUAGE_SPECIALISTS[language]
         system_prompt = DOMAIN_SYSTEM_PROMPTS.get(domain, f"You are a {language} programming specialist.")
 
-        try:
-            self.engine.load_adapter(domain)
-            result = self.engine.generate(messages, max_new_tokens=1024, system_prompt=system_prompt)
-        except FileNotFoundError:
-            logger.warning(f"Adapter for {domain} not found. Using bare model.")
-            result = self.engine.generate_bare(messages, max_new_tokens=1024)
+        self.engine.set_domain(domain)
+        result = self.engine.generate(
+            messages, max_new_tokens=1024, system_prompt=system_prompt
+        )
 
         return result
 
@@ -177,11 +175,8 @@ class CodingPlanner:
         system_prompt = DOMAIN_SYSTEM_PROMPTS.get(domain, f"You are a {language} programming specialist.")
 
         messages = [{"role": "user", "content": query}]
-        try:
-            self.engine.load_adapter(domain)
-            return self.engine.generate(messages, max_new_tokens=1024, system_prompt=system_prompt)
-        except FileNotFoundError:
-            return self.engine.generate_bare(messages, max_new_tokens=1024)
+        self.engine.set_domain(domain)
+        return self.engine.generate(messages, max_new_tokens=1024, system_prompt=system_prompt)
 
     def _assemble(self, results: List[Dict]) -> str:
         """Assemble all sub-task results into a single coherent response."""

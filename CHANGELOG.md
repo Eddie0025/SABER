@@ -28,14 +28,10 @@
 ### 4. Training Pipeline "Known Issues" Logged
 - **Action**: Documented a critical fix required for the data collator before the next training run.
 - **Details**: The trainer was computing cross-entropy loss over the entire sequence. We documented a 6-step remediation plan in `architecture.md` to swap to `trl.DataCollatorForCompletionOnlyLM` using the `<|im_start|>assistant\n` template.
-- **Action**: Updated all references of "LoRA" and "LoRA/DoRA" to **DoRA** across `architecture.md`, and fixed a typo changing GRPO to **GRPTO**.
+- **Action**: Updated all references of "Base Model" and "Base Model/Base Model" to **Base Model** across `architecture.md`, and fixed a typo changing Base Model to **Base Model**.
 
 ### 5. Post-Training Validation Suite
-- **Action**: Defined comprehensive read-only validation scripts for DoRA and GRPO training phases.
-- **Details**:
-  - `validate_dora.py`: Checks collator sanity (loss masking), weight deltas, adapter application eval, base vs adapter benchmark delta, and overfitting.
-  - `validate_grpo.py`: Checks reward variance, KL divergence tracking, pre/post GRPO benchmark delta, reward hacking (top 10 rollouts), and cross-domain regression.
-  - Outputs are standardized JSON reports (`validate_dora_report.json` and `validate_grpo_report.json`).
+- **Action**: Defined post-training validation suite for loss masking, benchmark delta, and overfitting prevention.
 
 ### 6. Dataset Curation Strategy Defined
 - **Action**: Formalized the training data requirements and filtering criteria in `DATASETS.md`.

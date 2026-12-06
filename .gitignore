@@ -1,0 +1,21 @@
+# Environment
+__pycache__/
+*.pyc
+.env
+.venv
+env/
+venv/
+.DS_Store
+
+# IDEs
+.idea/
+.vscode/
+
+# Run Data & Models
+data/
+logs/
+models/
+results/
+scratch/
+saber/app_settings.json
+saber_memory.db

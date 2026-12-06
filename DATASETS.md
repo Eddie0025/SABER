@@ -1,6 +1,6 @@
 # SABER Dataset Curation & Filtering Strategy
 
-This document defines the exact datasets, target record counts, and gold-quality filter criteria for training the SABER domain specialists (via DoRA/SFT).
+This document defines the exact datasets, target record counts, and gold-quality filter criteria for training the SABER domain specialists (via Base Model/SFT).
 
 ## Domain Specialist Datasets
 
@@ -62,7 +62,7 @@ This document defines the exact datasets, target record counts, and gold-quality
 | **Meta-Reasoner** | ~500–1,000 | 5–6 | Smallest dataset, hand-curated. Extreme overfit risk. |
 
 ### Critical Stopping Criterion & Checkpointing Rules
-The fixed epoch count is merely a guideline. The **actual stopping criterion** is driven by the `validate_dora.py` overfitting check (train loss vs. eval accuracy).
+The fixed epoch count is merely a guideline. The **actual stopping criterion** is driven by validation loss and eval accuracy checks (train loss vs. eval accuracy).
 
 1. **Save Best, Not Last**: The pipeline must store the best model checkpoint based on eval score, not simply the final epoch checkpoint (Early Stopping).
 2. **Frequency**: 

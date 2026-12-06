@@ -48,7 +48,7 @@ BANNER = f"""
 ║   ╚══════╝╚═╝  ╚═╝╚═════╝ ╚══════╝╚═╝  ╚═╝                   ║
 ║                                                              ║
 ║   Specialist Agent-Based Expert Reasoning                    ║
-║   Qwen2.5-7B-Instruct + 9 DoRA Specialists                  ║
+║   Qwen3-8B-Instruct + 11 Specialists                         ║
 ║                                                              ║
 ╚══════════════════════════════════════════════════════════════╝{RESET}
 

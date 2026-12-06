@@ -12,8 +12,8 @@ logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 logger = logging.getLogger("EvalCyberMetric")
 
 CYBERMETRIC_URL = "https://raw.githubusercontent.com/CyberMetric/CyberMetric/main/CyberMetric-80-v1.json"
-BASE_MODEL = "Qwen/Qwen2.5-7B-Instruct"
-ADAPTER_PATH = "models/cybersecurity_v2"
+from saber.config import BASE_MODEL
+ADAPTER_PATH = ""
 
 def download_dataset():
     local_path = "CyberMetric-80-v1.json"
@@ -104,7 +104,7 @@ def run_evaluation():
     base_acc = evaluate_model(model, "BASE QWEN")
     
     # Load and run Adapter
-    logger.info(f"\nLoading DoRA Adapter from {ADAPTER_PATH}...")
+    logger.info(f"\nLoading Base Model Adapter from {ADAPTER_PATH}...")
     try:
         model = PeftModel.from_pretrained(model, ADAPTER_PATH)
         # CRITICAL: Merge weights into base model to restore native inference speed!

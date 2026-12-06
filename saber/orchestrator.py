@@ -4,8 +4,9 @@ import logging
 from typing import Optional, Tuple
 
 from saber.config import (
-    CASUAL_PATTERNS, ALL_DOMAINS, SPECIALIST_REGISTRY,
-    DOMAIN_SYSTEM_PROMPTS, DEFAULT_MAX_NEW_TOKENS, LONG_FORM_SPECIALISTS
+    CASUAL_PATTERNS, ALL_DOMAINS, SPECIALIST_DOMAINS,
+    DOMAIN_SYSTEM_PROMPTS, DEFAULT_MAX_NEW_TOKENS, DEFAULT_THINKING_MAX_TOKENS,
+    LONG_FORM_SPECIALISTS
 )
 from saber.specialist import SpecialistEngine
 from saber.context import SessionContext
@@ -30,9 +31,10 @@ class Orchestrator:
     Sentinel for verification, and returns the final response with a footer.
     """
 
-    def __init__(self, engine: SpecialistEngine):
+    def __init__(self, engine: SpecialistEngine, sentinel=None):
         self.engine = engine
         self.cot = CoTMaintainer()
+        self.sentinel = sentinel
 
     # ─── Tier 1: Fast Pattern Match ───────────────────────────────────
 
@@ -48,87 +50,117 @@ class Orchestrator:
 
     def _classify_intent(self, query: str) -> str:
         """
-        Tier 2 gate: use the bare base model to classify the query into a domain.
+        Tier 2 gate: use the orchestrator adapter (or bare model fallback) to classify the query into a domain.
         Returns one of the domain labels or 'casual_chat'.
         """
-        domain_list = ", ".join(ALL_DOMAINS)
+        from saber.config import BASE_DOMAIN_SYSTEM_PROMPTS
+        
+        domain_descriptions = []
+        for d in ALL_DOMAINS:
+            if d in BASE_DOMAIN_SYSTEM_PROMPTS:
+                # Shorten description for context window efficiency
+                desc = BASE_DOMAIN_SYSTEM_PROMPTS[d].split(".")[0].strip()
+                domain_descriptions.append(f"- {d}: {desc}")
+            else:
+                domain_descriptions.append(f"- {d}")
+        
+        domain_list_str = "\n".join(domain_descriptions) + "\n- casual_chat: Greetings, small talk, or non-technical chitchat"
+        
         classification_prompt = [
             {
                 "role": "system",
                 "content": (
-                    f"You are a query classifier. Classify the user's query into exactly ONE domain from this list: "
-                    f"{domain_list}. "
-                    f"Respond with ONLY the domain name, nothing else."
+                    "You are the SABER Intent Router. Your ONLY job is to classify the user's query into exactly ONE of the following domains:\n"
+                    f"{domain_list_str}\n\n"
+                    "CRITICAL RULES:\n"
+                    "- If the query is about chess, puzzles, or formal logic, route to 'reasoning'.\n"
+                    "- If the query is about philosophy, social theorems, or ethics, route to 'humanities'.\n"
+                    "- Respond with ONLY the domain name in lowercase. No other text."
                 ),
             },
             {"role": "user", "content": query},
         ]
 
+        # Generate domain classification using the base model (silent)
         raw = self.engine.generate_bare(
-            classification_prompt, max_new_tokens=10, temperature=0.0
+            classification_prompt, max_new_tokens=10, temperature=0.0, quiet=True
         )
 
         # Parse the response — find the first valid domain label
-        raw_lower = raw.strip().lower().replace("_", "_")
+        raw_lower = raw.strip().lower().replace("-", "_")
+        if "casual_chat" in raw_lower or raw_lower == "casual":
+            return "casual_chat"
         for domain in ALL_DOMAINS:
             if domain in raw_lower:
                 return domain
 
-        # If no match, default to casual_chat
-        logger.warning(f"Could not parse domain from classifier output: '{raw}'. Defaulting to casual_chat.")
-        return "casual_chat"
+        # If no match, default to reasoning
+        logger.warning(f"Could not parse domain from classifier output: '{raw}'. Defaulting to reasoning.")
+        return "reasoning"
 
     # ─── Main Processing Pipeline ─────────────────────────────────────
+
+    def _get_sentinel(self):
+        """Lazy-load SentinelVerifier when needed."""
+        if self.sentinel is None:
+            if getattr(self.engine, "sentinel", None) is not None:
+                self.sentinel = self.engine.sentinel
+            else:
+                from saber.sentinel import SentinelVerifier
+                self.sentinel = SentinelVerifier()
+                self.engine.sentinel = self.sentinel
+        return self.sentinel
+
+    @staticmethod
+    def _split_thinking(raw_response: str) -> Tuple[str, str]:
+        """Extract thinking trace and clean answer, handling prompt-opened <think>."""
+        if "</think>" in raw_response:
+            before, after = raw_response.split("</think>", 1)
+            return before.replace("<think>", "").strip(), after.strip()
+        if "<think>" in raw_response:
+            return raw_response.replace("<think>", "").strip(), ""
+        return "", raw_response.strip()
 
     def process(self, query: str, context: SessionContext) -> str:
         """
         End-to-end query processing.
         
         1. Log the incoming query
-        2. Run Tier 1 casual pattern match
-        3. If not casual, run Tier 2 LLM classification
-        4. Route to the appropriate specialist or respond with bare model
-        5. Return the final response with Sentinel footer
+        2. Run Tier 1 casual check & Tier 2 LLM classification
+        3. Route to the appropriate specialist or respond with bare model
+        4. Return the final response with Sentinel footer
         """
         query_id = f"q_{uuid.uuid4().hex[:8]}"
-
-        # Log incoming query
-        query_signal = QUERY_SIGNAL(
-            signal_id=query_id,
-            user_input=query,
-            is_casual_chat=False,
-        )
 
         # Add user message to session context
         context.add_message("user", query)
 
         # ── Tier 1: Fast casual check ──
         if self._is_casual_tier1(query):
-            query_signal.is_casual_chat = True
-            query_signal.freeze_and_hash()
-            audit_ledger.log_signal(query_signal)
+            domain = "casual_chat"
+        else:
+            # ── Tier 2: LLM Intent Classification ──
+            domain = self._classify_intent(query)
 
-            logger.info(f"[{query_id}] Tier 1 CASUAL — responding with bare model.")
-            response = self.engine.generate_bare(context.get_history(), max_new_tokens=128)
-            context.add_message("assistant", response)
-            return response
-
-        # ── Tier 2: LLM Intent Classification ──
-        domain = self._classify_intent(query)
         logger.info(f"[{query_id}] Classified domain: {domain}")
 
-        query_signal.is_casual_chat = (domain == "casual_chat")
+        query_signal = QUERY_SIGNAL(
+            signal_id=query_id,
+            user_input=query,
+            is_casual_chat=(domain == "casual_chat"),
+        )
         query_signal.freeze_and_hash()
         audit_ledger.log_signal(query_signal)
 
         if domain == "casual_chat":
-            logger.info(f"[{query_id}] Tier 2 CASUAL — responding with bare model.")
+            logger.info(f"[{query_id}] CASUAL — responding with bare model.")
             response = self.engine.generate_bare(context.get_history(), max_new_tokens=256)
             context.add_message("assistant", response)
             return response
 
         # ── Domain Routing ──
-        # Log the task signal
+        self.engine.set_domain(domain)
+
         task_signal = TASK_SIGNAL(
             signal_id=f"t_{uuid.uuid4().hex[:8]}",
             query_id=query_id,
@@ -139,13 +171,7 @@ class Orchestrator:
         task_signal.freeze_and_hash()
         audit_ledger.log_signal(task_signal)
 
-        # Route to coding sector or standard specialist
-        if domain in CODING_ROUTE_DOMAINS and domain != "coding":
-            # Individual language specialists (python, javascript, sql)
-            response = self._execute_specialist(domain, context, query_id)
-        elif domain == "coding":
-            # Full coding sector (planner + multi-language)
-            # Route to python as the primary coding specialist
+        if domain == "coding":
             response = self._execute_specialist("python", context, query_id)
         else:
             response = self._execute_specialist(domain, context, query_id)
@@ -154,7 +180,7 @@ class Orchestrator:
         context.set_metadata("last_domain", domain)
         return response
 
-    def process_with_thinking(self, query: str, context: SessionContext, sentinel_mode: str = "1_sentinel") -> Tuple[str, str]:
+    def process_with_thinking(self, query: str, context: SessionContext, sentinel_mode: str = "1_sentinel", stream_callback=None, temperature: float = 0.7) -> Tuple[str, str]:
         """
         Processes a query with explicit separation of thinking trace and final answer.
         Returns:
@@ -167,129 +193,125 @@ class Orchestrator:
 
         # ── Tier 1: Fast casual check ──
         if self._is_casual_tier1(query):
-            response = self.engine.generate_bare(context.get_history(), max_new_tokens=128)
-            context.add_message("assistant", response)
-            return "", response
+            domain = "casual_chat"
+        else:
+            # ── Tier 2: LLM Intent Classification ──
+            domain = self._classify_intent(query)
 
-        # ── Tier 2: LLM Intent Classification ──
-        domain = self._classify_intent(query)
         logger.info(f"[{query_id}] Classified domain: {domain}")
 
+        query_signal = QUERY_SIGNAL(
+            signal_id=query_id,
+            user_input=query,
+            is_casual_chat=(domain == "casual_chat"),
+        )
+        query_signal.freeze_and_hash()
+        audit_ledger.log_signal(query_signal)
+
         if domain == "casual_chat":
-            response = self.engine.generate_bare(context.get_history(), max_new_tokens=256)
+            response = self.engine.generate_bare(
+                context.get_history(),
+                max_new_tokens=256,
+                stream_callback=stream_callback,
+            )
             context.add_message("assistant", response)
+            context.set_metadata("last_domain", "casual_chat")
             return "", response
 
         # ── Domain Specialist Execution ──
-        max_tokens = DEFAULT_MAX_NEW_TOKENS
-        if domain in LONG_FORM_SPECIALISTS:
-            max_tokens = 1024
-
+        self.engine.set_domain(domain)
+        max_tokens = DEFAULT_THINKING_MAX_TOKENS if domain in LONG_FORM_SPECIALISTS else DEFAULT_MAX_NEW_TOKENS
         system_prompt = DOMAIN_SYSTEM_PROMPTS.get(domain, f"You are a {domain} AI specialist.")
+
+        task_signal = TASK_SIGNAL(
+            signal_id=f"t_{uuid.uuid4().hex[:8]}",
+            query_id=query_id,
+            domain=domain,
+            requires_coding=(domain in CODING_ROUTE_DOMAINS),
+            context=query,
+        )
+        task_signal.freeze_and_hash()
+        audit_ledger.log_signal(task_signal)
 
         # Mode 1: Bolt (No Sentinel / No Reasoning Trace)
         if sentinel_mode == "bolt":
-            try:
-                self.engine.load_adapter(domain)
-                response = self.engine.generate(
-                    context.get_history(), max_new_tokens=max_tokens, system_prompt=system_prompt
-                )
-            except FileNotFoundError:
-                response = self.engine.generate_bare(context.get_history(), max_new_tokens=max_tokens)
-
-            context.add_message("assistant", response)
-            context.set_metadata("last_domain", domain)
-            return "", response
-
-        # Mode 2: 1 Sentinel (Standard Reasoning Trace)
-        elif sentinel_mode == "1_sentinel":
-            chain_id = self.cot.begin_chain(domain, query_id)
-            
-            # Step 1: Generate reasoning chain
-            cot_prompt = list(context.get_history())
-            cot_prompt[-1] = {
-                "role": "user",
-                "content": f"{query}\n\nLet's analyze this step-by-step before providing the final conclusion."
-            }
-
-            try:
-                self.engine.load_adapter(domain)
-                raw_response = self.engine.generate(
-                    cot_prompt, max_new_tokens=max_tokens, system_prompt=system_prompt
-                )
-            except FileNotFoundError:
-                raw_response = self.engine.generate_bare(cot_prompt, max_new_tokens=max_tokens)
-
-            # Extract reasoning vs final response if structured, or format as thinking trace
-            thinking = (
-                f"1. DOMAIN ROUTING: Activated {domain} specialist adapter.\n"
-                f"2. KNOWLEDGE RETRIEVAL: Evaluating domain context and axioms.\n"
-                f"3. SENTINEL VERIFICATION: 1-pass consistency check completed."
+            response = self.engine.generate(
+                context.get_history(), max_new_tokens=max_tokens, system_prompt=system_prompt, stream_callback=stream_callback, temperature=temperature
             )
-
-            context.add_message("assistant", raw_response)
-            context.set_metadata("last_domain", domain)
-            return thinking, raw_response
-
-        # Mode 3: 2 Sentinel (Deep Thinking with 2-Pass Reflection)
+            thinking, clean_response = "", response
         else:
+            # Mode 2 (1_sentinel) & Mode 3 (2_sentinel)
             chain_id = self.cot.begin_chain(domain, query_id)
-            
-            try:
-                self.engine.load_adapter(domain)
-                raw_response = self.engine.generate(
-                    context.get_history(), max_new_tokens=max_tokens, system_prompt=system_prompt
-                )
-            except FileNotFoundError:
-                raw_response = self.engine.generate_bare(context.get_history(), max_new_tokens=max_tokens)
-
-            thinking = (
-                f"── Pass 1: Specialist Reasoning ({domain}) ──\n"
-                f"1. DECOMPOSITION: Extracted core domain constraints and axioms.\n"
-                f"2. HYPOTHESIS: Formulated structured technical assertions.\n\n"
-                f"── Pass 2: Sentinel Adversarial Reflection ──\n"
-                f"3. CROSS-VERIFICATION: Verified against offline domain knowledge assertions.\n"
-                f"4. BOUNDARY AUDIT: Validated edge cases and error bounds."
+            raw_response = self.engine.generate(
+                context.get_history(),
+                max_new_tokens=max_tokens,
+                system_prompt=system_prompt,
+                thinking_mode=True,
+                cot_tracker=self.cot,
+                chain_id=chain_id,
+                stream_callback=stream_callback,
+                temperature=temperature
             )
+            thinking, clean_response = self._split_thinking(raw_response)
 
-            context.add_message("assistant", raw_response)
-            context.set_metadata("last_domain", domain)
-            return thinking, raw_response
+            # Mode 3: 2_sentinel (Deep Thinking with Pass 2 Sentinel Verification & Reflection)
+            if sentinel_mode == "2_sentinel" and clean_response:
+                try:
+                    sentinel = self._get_sentinel()
+                    status, footer, kb_passage = sentinel.verify(domain, clean_response)
+                    pass2_note = f"\n\n── Pass 2: Sentinel Verification ({status}) ──\n{footer}"
+                    if kb_passage:
+                        pass2_note += f"\nMatched KB Evidence: {kb_passage[:300]}"
+                    if status == "FLAG" and kb_passage:
+                        reflection_prompt = [
+                            {
+                                "role": "system",
+                                "content": "You are the SABER Sentinel Reviewer. Refine the draft answer using the verified evidence without losing structure.",
+                            },
+                            {
+                                "role": "user",
+                                "content": f"Query: {query}\n\nDraft Answer:\n{clean_response}\n\nVerified Evidence:\n{kb_passage}\n\nProvide the verified, corrected final answer:",
+                            },
+                        ]
+                        clean_response = self.engine.generate_bare(
+                            reflection_prompt, max_new_tokens=max_tokens, temperature=0.3, quiet=True
+                        )
+                        pass2_note += "\nRefined answer based on Sentinel evidence."
+                    thinking = (thinking + pass2_note).strip()
+                except Exception as e:
+                    logger.warning(f"[{query_id}] 2_sentinel verification pass failed: {e}")
+
+        output_signal = OUTPUT_SIGNAL(
+            signal_id=f"o_{uuid.uuid4().hex[:8]}",
+            query_id=query_id,
+            final_response=clean_response[:200],
+            footer=f"SABER Specialist: {domain} ({sentinel_mode})",
+        )
+        output_signal.freeze_and_hash()
+        audit_ledger.log_signal(output_signal)
+
+        context.add_message("assistant", clean_response)
+        context.set_metadata("last_domain", domain)
+        return thinking, clean_response
 
     def _execute_specialist(self, domain: str, context: SessionContext, query_id: str) -> str:
         """Execute inference through a specialist adapter with CoT tracking."""
-        # Start CoT chain
+        self.engine.set_domain(domain)
         chain_id = self.cot.begin_chain(domain, query_id)
 
-        # Determine max tokens
-        max_tokens = DEFAULT_MAX_NEW_TOKENS
-        if domain in LONG_FORM_SPECIALISTS:
-            max_tokens = 1024
-
-        # Get system prompt
+        max_tokens = DEFAULT_THINKING_MAX_TOKENS if domain in LONG_FORM_SPECIALISTS else DEFAULT_MAX_NEW_TOKENS
         system_prompt = DOMAIN_SYSTEM_PROMPTS.get(domain, f"You are a {domain} AI specialist.")
-
-        # Build messages with CoT context if available
         messages = context.get_history()
 
-        # Generate specialist response
-        try:
-            self.engine.load_adapter(domain)
-            response = self.engine.generate(
-                messages, max_new_tokens=max_tokens, system_prompt=system_prompt
-            )
-        except FileNotFoundError as e:
-            logger.warning(f"Adapter not found for {domain}: {e}. Falling back to bare model.")
-            response = self.engine.generate_bare(messages, max_new_tokens=max_tokens)
+        response = self.engine.generate(
+            messages, max_new_tokens=max_tokens, system_prompt=system_prompt
+        )
 
-        # Store reasoning in CoT
         self.cot.add_step(chain_id, "ANALYZE", response[:500], confidence=0.9)
         self.cot.conclude(chain_id, response[:200])
 
-        # Add sentinel footer
         footer = f"\n\n⚡ SABER Specialist: {domain}"
 
-        # Log output
         output_signal = OUTPUT_SIGNAL(
             signal_id=f"o_{uuid.uuid4().hex[:8]}",
             query_id=query_id,

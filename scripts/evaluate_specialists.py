@@ -6,7 +6,7 @@ import re
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from peft import PeftModel
 
-BASE_MODEL = "Qwen/Qwen2.5-7B-Instruct"
+from saber.config import BASE_MODEL
 PROMETHEUS_MODEL = "prometheus-eval/prometheus-7b-v2.0"
 TEST_SET_FILE = "saber/eval/hard_test_set.json"
 TEMP_ANSWERS_FILE = "results/raw_answers.json"
@@ -79,7 +79,7 @@ def phase_1_generate():
     with open(TEST_SET_FILE, "r") as f:
         test_set = json.load(f)
 
-    raw_answers = {spec: {"base": [], "specialist": [], "specialist_cot": [], "full_saber": []} for spec in test_set}
+    raw_answers = {spec: {"base": [], "specialist": [], "specialist_cot": []} for spec in test_set}
 
     print("\n=== Evaluating Base Model ===")
     tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
@@ -95,7 +95,7 @@ def phase_1_generate():
 
     for spec, questions in test_set.items():
         print(f"\n=== Evaluating Specialist: {spec} ===")
-        # Specialist v2 (DoRA SFT)
+        # Specialist v2 (Base Model SFT)
         v2_path = f"models/{spec}_v2"
         if os.path.exists(v2_path):
             print(f"Loading {v2_path}...")
@@ -114,25 +114,6 @@ def phase_1_generate():
         else:
             print(f"Missing {v2_path}, skipping specialist modes.")
 
-        # Full SABER (GRPO Final)
-        grpo_path = f"models/{spec}_grpo_final"
-        if not os.path.exists(grpo_path):
-            grpo_path = f"models/{spec}_grpo"
-        
-        if os.path.exists(grpo_path):
-            print(f"Loading {grpo_path} (Full SABER)...")
-            tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
-            tokenizer.padding_side = "left"
-            model = AutoModelForCausalLM.from_pretrained(BASE_MODEL, torch_dtype=torch.bfloat16, device_map="auto")
-            model = PeftModel.from_pretrained(model, grpo_path)
-            model.eval()
-            
-            print(f"Running 'full_saber' mode...")
-            raw_answers[spec]["full_saber"] = generate_answers(model, tokenizer, questions, cot=False)
-            
-            offload(model, tokenizer)
-        else:
-            print(f"Missing {grpo_path}, skipping full_saber mode.")
 
     with open(TEMP_ANSWERS_FILE, "w") as f:
         json.dump(raw_answers, f, indent=4)

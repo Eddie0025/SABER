@@ -9,12 +9,12 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from peft import PeftModel
 from tqdm import tqdm
 from saber.training.dataset_loader import load_specialist_dataset
-from saber.training.rewards import call_prometheus_judge
+from saber.eval.prometheus_judge import evaluate_with_prometheus
 
 logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 logger = logging.getLogger("EvalGate")
 
-BASE_MODEL = "Qwen/Qwen2.5-7B-Instruct"
+from saber.config import BASE_MODEL
 
 # Domains with structured MCQ options
 MCQ_DOMAINS = {"cybersecurity", "science", "medical"}
@@ -95,7 +95,8 @@ def evaluate_open_ended(model_obj, tokenizer, dataset, mode_name):
             outputs = model_obj.generate(**inputs, max_new_tokens=256, pad_token_id=tokenizer.eos_token_id)
         
         output_text = tokenizer.decode(outputs[0][inputs.input_ids.shape[1]:], skip_special_tokens=True)
-        score = call_prometheus_judge(question, output_text, truth)
+        result = evaluate_with_prometheus(question, truth, output_text)
+        score = result.get("score_5", 1) / 5.0
         scores.append(score)
         
     avg_score = (sum(scores) / len(scores)) * 100.0 if scores else 0.0

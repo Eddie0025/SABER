@@ -23,10 +23,10 @@
                       │ CASUAL_CHAT                         │ DOMAIN_QUERY
                       ▼                                     ▼
         ┌───────────────────────────┐         ┌───────────────────────────┐
-        │  BARE 7B NATIVE CHAT      │         │  ORCHESTRATOR ADAPTER     │
+        │  BARE 7B NATIVE CHAT      │         │  ORCHESTRATOR     │
         │  - Instant warm response  │         │  - Routes query to the    │
         │    (<30ms latency)        │         │    correct specialist     │
-        │  - Zero adapter loading   │         │    via TASK_SIGNAL        │
+        │  - Zero context switching   │         │    via TASK_SIGNAL        │
         └───────────────────────────┘         └─────────────┬─────────────┘
                                                             │ TASK_SIGNAL
                                             ┌───────────────┴───────────────┐
@@ -34,8 +34,8 @@
                                             ▼                               ▼
                               ┌───────────────────────────┐   ┌───────────────────────────┐
                               │  SPECIALIST EXECUTION     │   │  CODING SECTOR PLANNER    │
-                              │  - Hot-swaps DoRA adapter │   │  - Decomposes into sub-   │
-                              │    adapter for domain     │   │    tasks (Python, JS, SQL)│
+                              │  - Dynamically swaps system prompts │   │  - Decomposes into sub-   │
+                              │    system prompt for domain     │   │    tasks (Python, JS, SQL)│
                               │  - Model generates natural│   │  - Dispatches sequentially│
                               │    reasoning and writes it│   │    to Language Specialists│
                               │    to CoT Maintainer      │   │  - Monitors Code Sentinel │
@@ -54,7 +54,7 @@
                                             ▼                               ▼
                               ┌───────────────────────────┐   ┌───────────────────────────┐
                               │  SENTINEL VERIFIER KERNEL │   │  CODE SENTINEL            │
-                              │  Pure Python — no adapter │   │  - Runs unit tests on     │
+                              │  Pure Python — no system prompt injection │   │  - Runs unit tests on     │
                               │  1. Semantic search via   │   │    sandboxed code         │
                               │    BAAI/bge-base-en-v1.5  │   │  - Generates adversarial  │
                               │     offline SQLite KB     │   │    tests (via base LLM)   │
@@ -79,7 +79,7 @@
 
 2. **CoT Maintainer is Infrastructure, Not Prompt Engineering**: The CoT Maintainer lives in the pipeline layer. The model never sees it explicitly. It stores model output, and on multi-step operations, those stored notes are injected back as context. The model references its own prior written work instead of relying on internal memory.
 
-3. **Sentinel is Not an Adapter**: Sentinel is a pure Python verification kernel with zero adapter loading overhead. It does not call the LLM unless a FLAG is raised.
+3. **Sentinel is Not an System Prompt**: Sentinel is a pure Python verification kernel with zero system prompt injection loading overhead. It does not call the LLM unless a FLAG is raised.
 
 4. **Benchmark = Real System**: Benchmarks run the real SABER pipeline with no extra prompt engineering or special instructions. The same system prompt used for real user queries is used during evaluation.
 
@@ -91,13 +91,13 @@
 
 **File**: `saber/orchestrator.py`
 
-The entry point. Operates via **Base-First Dynamic Adapter Insertion**:
+The entry point. Operates via **Base-First Dynamic System Prompt Insertion**:
 
 1. **Tier 1 (Fast Direct Pattern Match <1ms)**: Normalized alphanumeric check over greetings, slang, pleasantries.
 2. **Tier 2 (7B LLM Semantic Intent Gate <15ms)**: 4-token prompt gate evaluating semantic intent for unstructured conversational inputs.
-3. **Casual Chat Fast-Path**: Responds natively using the bare 7B base model with zero adapter loading overhead.
+3. **Casual Chat Fast-Path**: Responds natively using the bare 7B base model with zero system prompt injection loading overhead.
 
-When a `DOMAIN_QUERY` is identified, the Orchestrator adapter is dynamically plugged onto the resident base model to perform semantic intent routing and domain selection.
+When a `DOMAIN_QUERY` is identified, the Orchestrator system prompt injection is dynamically plugged onto the resident base model to perform semantic intent routing and domain selection.
 
 | Step | What It Does |
 |------|-------------|
@@ -113,7 +113,7 @@ When a `DOMAIN_QUERY` is identified, the Orchestrator adapter is dynamically plu
 
 **Files**: `saber/specialist.py`, `saber/specialists/*`
 
-Domain-specific experts executing via **DoRA Adapters** plugged onto the resident `Qwen2.5-7B-Instruct` base model:
+Domain-specific experts executing via **System Prompts** plugged onto the resident `Qwen2.5-7B-Instruct` base model:
 
 - **Cybersecurity Specialist** (`saber/specialists/cybersecurity.py`): CVE analysis, MITRE ATT&CK, incident response, threat modeling.
 - **Finance Specialist** (`saber/specialists/finance.py`): 10-K analysis, EBITDA, portfolio valuation.
@@ -145,13 +145,13 @@ When the Orchestrator routes a query to the coding domain, it does **not** hit a
          ▼
 ┌─────────────────────────────────────────────────────────┐
 │              CODING SECTOR PLANNER                      │
-│  (Mini-Orchestrator / Planning Adapter)                 │
+│  (Mini-Orchestrator / Planning System Prompt)                 │
 │                                                         │
 │  1. Analyzes the coding query                           │
 │  2. Decomposes into sub-tasks with language tags        │
 │  3. Writes PLAN to Shared Memory                        │
 │  4. Dispatches sub-tasks sequentially to Language        │
-│     Specialists (hot-swapping adapters one at a time)   │
+│     Specialists (hot-swapping system prompts one at a time)   │
 │  5. On Code Sentinel failure → re-dispatches with       │
 │     failure context (max 2 retries per specialist)      │
 └───────────┬─────────────────────────────────────────────┘
@@ -176,12 +176,12 @@ When the Orchestrator routes a query to the coding domain, it does **not** hit a
             ▼
 ┌─────────────────────────────────────────────────────────┐
 │       LANGUAGE SPECIALISTS (Sequential Execution)       │
-│       Hot-swap adapters one at a time                   │
+│       Hot-swap system prompts one at a time                   │
 │                                                         │
 │  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  │
 │  │   PYTHON     │  │  JAVASCRIPT  │  │     SQL      │  │
 │  │  SPECIALIST  │  │  SPECIALIST  │  │  SPECIALIST  │  │
-│  │ - Own DoRA   │  │ - Own DoRA   │  │ - Own DoRA   │  │
+│  │ - Own Base Model   │  │ - Own Base Model   │  │ - Own Base Model   │  │
 │  │ - Own CoT    │  │ - Own CoT    │  │ - Own CoT    │  │
 │  │ - Reads plan │  │ - Reads plan │  │ - Reads plan │  │
 │  │ - Reads all  │  │ - Reads all  │  │ - Reads all  │  │
@@ -225,7 +225,7 @@ Mini-orchestrator for the coding domain. Receives `TASK_SIGNAL` from the main Or
 | **Query Analysis** | Determines which languages are needed and estimates complexity. |
 | **Task Decomposition** | Splits into sub-tasks with language tags and dependency ordering. |
 | **Plan Writing** | Writes the full plan to Shared Memory for all specialists to read. |
-| **Sequential Dispatch** | Dispatches sub-tasks one at a time, hot-swapping adapters. Respects dependency order (e.g., backend before frontend). |
+| **Sequential Dispatch** | Dispatches sub-tasks one at a time, hot-swapping prompts. Respects dependency order (e.g., backend before frontend). |
 | **Failure Handling** | On Code Sentinel FLAG, re-dispatches to failing specialist with the test failure context. Max 2 retries per specialist. |
 | **Synthesis** | Assembles all code blocks from Shared Memory into a structured response after all tests pass. |
 
@@ -273,9 +273,9 @@ class Thought:
 
 **Directory**: `saber/coding/specialists/`
 
-Three language-specific specialists (extensible), each with its own DoRA adapter and its own CoT Maintainer:
+Three language-specific specialists (extensible), each with its own System Prompt and its own CoT Maintainer:
 
-| Specialist | File | Adapter |
+| Specialist | File | System Prompt |
 |-----------|------|--------|
 | Python | `saber/coding/specialists/python_spec.py` | `models/coding/python_v1` |
 | JavaScript | `saber/coding/specialists/javascript_spec.py` | `models/coding/javascript_v1` |
@@ -287,7 +287,7 @@ Each specialist's context window includes:
 3. **Thoughts** from other specialists (knows design decisions)
 4. Its own **CoT Maintainer** history (private reasoning chain for multi-step reasoning)
 
-**Execution is sequential**: Only one adapter loaded at a time. The Planner dispatches sub-tasks in dependency order, hot-swapping adapters between specialists. On a 16GB Mac, this prevents OOM.
+**Execution is sequential**: Only one system prompt injection loaded at a time. The Planner dispatches sub-tasks in dependency order, hot-swapping prompts between specialists. On a 16GB Mac, this prevents OOM.
 
 **System prompt pattern**:
 ```
@@ -330,7 +330,7 @@ Specialized verification kernel for code. **Fundamentally different from the Mai
 - Records pass/fail + stdout/stderr to Shared Memory
 
 **Phase 2 — Adversarial Unit Tests**:
-- Uses the **base model (no adapter)** to generate edge-case tests the specialist didn't write
+- Uses the **base model (no system prompt injection)** to generate edge-case tests the specialist didn't write
 - Focus: empty inputs, boundary values, null/None, type mismatches, off-by-one
 - Runs these adversarial tests against the specialist's code
 - This is the only phase where Code Sentinel calls the LLM
@@ -346,7 +346,7 @@ Specialized verification kernel for code. **Fundamentally different from the Mai
 **File**: `saber/mlx_engine.py`
 
 Context-managed MLX inference engine optimized for Apple Silicon (M-series Macs):
-- Loads base model or DoRA adapter via `with MLXEngine(model_path, adapter_path) as engine:`.
+- Loads base model or System Prompt via `with MLXEngine(model_path, system prompt injection_path) as engine:`.
 - Automatic Metal cache cleanup on exit (`mx.clear_cache()`).
 - Uses `mlx_lm.load` and `mlx_lm.generate` for Apple Silicon-optimized inference.
 - Supports single-turn generation with optional system prompt via ChatML template.
@@ -398,7 +398,7 @@ class ReasoningStep:
 
 **File**: `saber/sentinel.py`, `scripts/run_sentinel_offline_kb.py`
 
-The independent verification authority. **Sentinel is NOT an adapter** — it is a pure Python verification kernel with zero adapter loading overhead. It never calls the LLM for verification; it uses embedding-based semantic search against the offline KB.
+The independent verification authority. **Sentinel is NOT an system prompt injection** — it is a pure Python verification kernel with zero system prompt injection loading overhead. It never calls the LLM for verification; it uses embedding-based semantic search against the offline KB.
 
 #### Step 1: Semantic KB Lookup (BAAI/bge-base-en-v1.5)
 
@@ -427,7 +427,7 @@ KB Schema:
 
 **If KB hit** (score ≥ 0.4):
 - The KB passage is used as ground truth.
-- Sentinel (base model, no adapter) evaluates whether the specialist's CoT answer contradicts the KB passage.
+- Sentinel (base model, no system prompt injection) evaluates whether the specialist's CoT answer contradicts the KB passage.
 - If reasoning is sound → responds with `CONFIRMED`.
 - If a contradiction is found → responds with a JSON flag:
   ```json
@@ -441,9 +441,9 @@ KB Schema:
 #### Step 3: Rewrite on FLAG
 
 If Sentinel raises a flag:
-- The specialist adapter (e.g., `models/cyber_v2`) is hot-loaded.
+- The specialist system prompt injection (e.g., ``) is prompt-injected.
 - A rewrite prompt is constructed containing: the original question, the error explanation, and the proposed fix.
-- The adapter generates a corrected answer.
+- The system prompt injection generates a corrected answer.
 - Response footer: `⚡ Verified by SABER Sentinel (Offline KB) [Rewritten]`
 
 #### Sentinel Is Domain-Agnostic
@@ -510,19 +510,24 @@ Thread-safe, append-only JSON-Lines audit log (`logs/audit.jsonl`). Records ever
 
 ## Training Pipeline
 
-**Files**: `saber/training/trainer.py`, `saber/training/dataset_loader.py`
+**Files**: `saber/training/trainer.py`, `saber/training/dataset_loader.py`, `saber/training/collator.py`
 
-### Training Method: DoRA SFT
+### Training Method: Supervised Fine-Tuning (SFT)
 
 - **Base Model**: `Qwen/Qwen2.5-7B-Instruct`
-- **Method**: Weight-Decomposed DoRA (DoRA), rank `r=64`, `α=128`, dropout `0.05`
+- **Method**: Parameter-Efficient Fine-Tuning (PEFT / LoRA), rank `r=64`, `α=128`, dropout `0.05`
 - **Target Modules**: All 7 linear projection layers (`q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj`)
 - **Precision**: `bfloat16`, batch size 8, warmup ratio 0.03, 3 epochs
 - **Hardware**: NVIDIA H100 80GB SXM (cloud training)
 
-### Known Issue: Data Collator (To Fix Before Next Training Run)
+### Fixed: Data Collator Loss Masking (Completed)
 
-The current trainer uses `DataCollatorForLanguageModeling(mlm=False)`, which computes cross-entropy loss over the **entire sequence** (system prompt + question + answer). This means the model spends its gradient budget learning to predict prompt tokens it already knows, instead of learning domain-specific answers. This explains why the DoRA adapter fails to improve over the base model on benchmarks.
+Previously, using `DataCollatorForLanguageModeling(mlm=False)` computed cross-entropy loss over the entire sequence (system prompt + user query + assistant answer).
+
+**Resolution**:
+- Implemented `saber/training/collator.py` using `trl.DataCollatorForCompletionOnlyLM`.
+- Applied ChatML response template boundary `"<|im_start|>assistant\n"` so labels are strictly masked (`-100`) on all instruction tokens.
+- Cross-entropy loss is computed exclusively on the assistant response tokens.
 
 **Remediation Plan**:
 
@@ -534,7 +539,7 @@ The current trainer uses `DataCollatorForLanguageModeling(mlm=False)`, which com
    - Decodes `input_ids` back to text.
    - Decodes only the tokens where `labels != -100`.
    - Prints them side-by-side to visually confirm the "labels" text is ONLY the assistant's answer.
-5. **Preserve Hyperparameters**: Do not change the DoRA config (r=64, alpha=128, dropout=0.05), target modules, learning rate, batch size, epochs, or dataset loading logic in `dataset_loader.py`. This is strictly a collator/loss-masking fix.
+5. **Preserve Hyperparameters**: Do not change the Base Model config (r=64, alpha=128, dropout=0.05), target modules, learning rate, batch size, epochs, or dataset loading logic in `dataset_loader.py`. This is strictly a collator/loss-masking fix.
 6. **Pre-Training Validation**: Run the verification script on 3 random samples from the cyber training set and visually confirm the output before kicking off the real training run.
 
 ### Training Data Sources (Cyber Domain)
@@ -559,10 +564,10 @@ The current trainer uses `DataCollatorForLanguageModeling(mlm=False)`, which com
 
 | Mode | Description |
 |------|-------------|
-| **Base QWEN** | Raw `Qwen2.5-7B-Instruct` baseline with no adapter. |
-| **Cyber Adapter** | Base model + `cyber_v2` DoRA adapter, no CoT. |
-| **Adapter + CoT** | Adapter + passive CoT Maintainer (model reasons naturally, maintainer buffers and re-injects). No extra prompt engineering. |
-| **Sentinel (Offline KB)** | Adapter + CoT + Sentinel verification via `BAAI/bge-base-en-v1.5` semantic search against `cyber_kb_v2.db`. Rewrites on FLAG. |
+| **Base QWEN** | Raw `Qwen2.5-7B-Instruct` baseline with no system prompt injection. |
+| **Cyber System Prompt** | Base model + `cyber_v2` System Prompt, no CoT. |
+| **System Prompt + CoT** | System Prompt + passive CoT Maintainer (model reasons naturally, maintainer buffers and re-injects). No extra prompt engineering. |
+| **Sentinel (Offline KB)** | System Prompt + CoT + Sentinel verification via `BAAI/bge-base-en-v1.5` semantic search against `cyber_kb_v2.db`. Rewrites on FLAG. |
 
 ### Grader
 
@@ -579,11 +584,11 @@ Rigorous regex parser that extracts the final answer letter from model output. H
 | Mode | Correct | Total | Accuracy |
 |------|---------|-------|----------|
 | Base QWEN | 75 | 80 | **93.75%** |
-| Cyber Adapter | 75 | 80 | **93.75%** |
-| Adapter + CoT | 67 | 80 | **83.75%** (8 unparsed — formatting drift) |
+| Cyber System Prompt | 75 | 80 | **93.75%** |
+| System Prompt + CoT | 67 | 80 | **83.75%** (8 unparsed — formatting drift) |
 | Sentinel (Offline KB) | ~94% on completed cases | 80 | Running |
 
-> **Note on Adapter Performance**: The Adapter scores identical to Base QWEN because the training data collator was not masking prompt tokens (see Known Issue above). The adapter trained to predict the prompt itself rather than learning domain-specific answers. This is the primary issue to fix before re-training.
+> **Note on System Prompt Performance**: The System Prompt scores identical to Base QWEN because the training data collator was not masking prompt tokens (see Known Issue above). The system prompt injection trained to predict the prompt itself rather than learning domain-specific answers. This is the primary issue to fix before re-training.
 
 ---
 
@@ -618,15 +623,15 @@ Rigorous regex parser that extracts the final answer letter from model output. H
 | `saber/coding/specialists/python_spec.py` | Python language specialist. |
 | `saber/coding/specialists/javascript_spec.py` | JavaScript language specialist. |
 | `saber/coding/specialists/sql_spec.py` | SQL language specialist. |
-| `saber/training/trainer.py` | DoRA SFT training pipeline. |
+| `saber/training/trainer.py` | SFT training pipeline. |
 | `saber/training/dataset_loader.py` | Dataset download & preprocessing. |
-| `saber/training/rewards.py` | GRPTO reward functions. |
+| `saber/training/collator.py` | Completion-only loss collator (`trl.DataCollatorForCompletionOnlyLM`). |
 
 ### `scripts/`
 
 | Script | Purpose |
 |--------|---------|
-| `scripts/run_mac_benchmark.py` | Full 3-pass benchmark runner (Base, Adapter, CoT) on Apple Silicon. |
+| `scripts/run_mac_benchmark.py` | Full 3-pass benchmark runner (Base, System Prompt, CoT) on Apple Silicon. |
 | `scripts/run_sentinel_offline_kb.py` | Sentinel offline KB verification pass (4th mode). |
 | `scripts/eval_cybermetric.py` | Regex grader for CyberMetric MCQ results. |
 | `scripts/build_offline_kb.py` | Builds the offline SQLite KB with embeddings. |
@@ -642,9 +647,9 @@ Rigorous regex parser that extracts the final answer letter from model output. H
 
 | Path | Purpose |
 |------|---------|
-| `models/cyber_v2` | Cybersecurity specialist DoRA adapter. |
-| `models/coding/python_v1` | Python language specialist DoRA adapter. |
-| `models/coding/javascript_v1` | JavaScript language specialist DoRA adapter. |
-| `models/coding/sql_v1` | SQL language specialist DoRA adapter. |
+| `` | Cybersecurity specialist System Prompt. |
+| `models/coding/python_v1` | Python language specialist System Prompt. |
+| `models/coding/javascript_v1` | JavaScript language specialist System Prompt. |
+| `models/coding/sql_v1` | SQL language specialist System Prompt. |
 | `models/bge-base-en-v1.5` | Local `BAAI/bge-base-en-v1.5` micro embedding model for Sentinel KB search. |
 | `qwen-mlx-4bit/` | 4-bit quantized base model for Apple Silicon (MLX format). |

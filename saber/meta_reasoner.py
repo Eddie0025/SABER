@@ -6,14 +6,15 @@ from saber.config import DOMAIN_SYSTEM_PROMPTS
 
 logger = logging.getLogger("SABER_MetaReasoner")
 
-SYNTHESIS_PROMPT = """You are the SABER Meta Reasoner. Multiple domain specialists have provided their analyses of the same query. Your job is to:
+SYNTHESIS_PROMPT = """You are the SABER Meta Reasoner. Multiple domain specialists have provided their tool-verified analyses of the same query. Your job is to:
 
-1. Identify areas of agreement across specialists.
-2. Resolve any contradictions by favoring the more domain-relevant specialist.
-3. Synthesize a single, coherent, comprehensive response.
-4. Clearly attribute insights to the relevant domain when helpful.
+1. Carefully read the original user's prompt and the provided context.
+2. Ensure you keep all verified facts, exact numbers, and critical info provided by the specialists in their answers.
+3. Keep the individual contexts properly and precisely compile the answers together into one cohesive, single final response.
+4. Make sure your final response is crafted directly in the context of the user's original query. Do not just summarize the specialists; actually answer the user's question using their combined knowledge.
+5. IF the user's query is a multiple-choice question, you MUST conclude your response with a final line stating exactly: "Final Answer: [Letter]". Pay extreme attention to the exact mapping of options if the question cross-maps lowercase options to uppercase letters (e.g. if A points to c, and c is correct, output Final Answer: A).
 
-Do NOT simply concatenate the responses. Produce a unified answer that reads as one expert analysis.
+Do NOT simply concatenate the responses. Produce a unified, factual answer that reads as one expert analysis.
 
 USER QUERY:
 {query}
@@ -93,9 +94,10 @@ class MetaReasoner:
                 system_prompt = DOMAIN_SYSTEM_PROMPTS.get(domain, f"You are a {domain} AI specialist.")
                 messages = [{"role": "user", "content": query}]
 
-                self.engine.load_adapter(domain)
+                # Tell the engine the current domain so the Sentinel tool queries the right KB
+                self.engine.set_domain(domain)
                 response = self.engine.generate(
-                    messages, max_new_tokens=512, system_prompt=system_prompt
+                    messages, max_new_tokens=4096, system_prompt=system_prompt, thinking_mode=True
                 )
                 specialist_responses[domain] = response
             except Exception as e:
