@@ -1,0 +1,2 @@
+include README.md requirements.txt run.sh run.bat
+recursive-include web *

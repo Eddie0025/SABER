@@ -7,6 +7,8 @@ Pure Python HTTP server serving the ChatGPT/Claude-style Web UI with dual mode:
 """
 
 import os
+import sys
+import site
 import json
 import time
 import argparse
@@ -41,7 +43,13 @@ try:
 except Exception:
     LIVE_SABER_AVAILABLE = False
 
-WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_WEB_CANDIDATES = [
+    os.path.join(_BASE_DIR, "web"),
+    os.path.join(sys.prefix, "share", "saber", "web"),
+    os.path.join(site.USER_BASE, "share", "saber", "web"),
+]
+WEB_DIR = next((p for p in _WEB_CANDIDATES if os.path.isdir(p)), _WEB_CANDIDATES[0])
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "saber", "app_settings.json")
 
 # Global Application State
